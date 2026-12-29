@@ -426,7 +426,7 @@ _LOOKS: dict[str, LookRecipe] = {
     "birthday": LookRecipe(
         look_id="birthday",
         title="Birthday",
-        blurb="Bow and a rounded QR for a gift label",
+        blurb="Rounded QR with geometric edge marks",
         align="center",
         valign="middle",
         stack="birthday",
@@ -1564,22 +1564,38 @@ def _build_stack_qr_zpl(
     return BuildResult("".join(parts), tuple(dict.fromkeys(warnings)))
 
 
-def _birthday_bow_zpl(cx: int, top: int) -> str:
-    """Simple ribbon bow: two loops, a knot, and short tails."""
-    loop_w, loop_h, thickness = 78, 48, 5
-    left_x = cx - loop_w - 8
-    right_x = cx + 8
-    knot_d = 28
-    knot_x = cx - knot_d // 2
-    knot_y = top + 10
-    tail_y = top + 36
-    return (
-        f"^FO{left_x},{top}^GE{loop_w},{loop_h},{thickness}^FS"
-        f"^FO{right_x},{top}^GE{loop_w},{loop_h},{thickness}^FS"
-        f"^FO{knot_x},{knot_y}^GC{knot_d},{max(1, knot_d // 2)}^FS"
-        f"^FO{cx - 22},{tail_y}^GD22,26,4,B,L^FS"
-        f"^FO{cx},{tail_y}^GD22,26,4,B,R^FS"
-    )
+def _qr_edge_decor_zpl(x: int, y: int, side: int) -> str:
+    """Angular corner brackets and chevrons around the QR, outside the quiet zone."""
+    pad = 12
+    arm = max(22, min(40, side // 6))
+    thick = 4
+    left = x - pad
+    top = y - pad
+    right = x + side + pad
+    bottom = y + side + pad
+    cx = x + side // 2
+    cy = y + side // 2
+    chev = 12
+    parts = [
+        f"^FO{left},{top}^GB{arm},{thick},{thick}^FS",
+        f"^FO{left},{top}^GB{thick},{arm},{thick}^FS",
+        f"^FO{right - arm},{top}^GB{arm},{thick},{thick}^FS",
+        f"^FO{right - thick},{top}^GB{thick},{arm},{thick}^FS",
+        f"^FO{left},{bottom - thick}^GB{arm},{thick},{thick}^FS",
+        f"^FO{left},{bottom - arm}^GB{thick},{arm},{thick}^FS",
+        f"^FO{right - arm},{bottom - thick}^GB{arm},{thick},{thick}^FS",
+        f"^FO{right - thick},{bottom - arm}^GB{thick},{arm},{thick}^FS",
+        # Outward chevrons on each side
+        f"^FO{cx - chev},{top - chev}^GD{chev},{chev},3,B,L^FS",
+        f"^FO{cx},{top - chev}^GD{chev},{chev},3,B,R^FS",
+        f"^FO{cx - chev},{bottom}^GD{chev},{chev},3,B,R^FS",
+        f"^FO{cx},{bottom}^GD{chev},{chev},3,B,L^FS",
+        f"^FO{left - chev},{cy - chev}^GD{chev},{chev},3,B,R^FS",
+        f"^FO{left - chev},{cy}^GD{chev},{chev},3,B,L^FS",
+        f"^FO{right},{cy - chev}^GD{chev},{chev},3,B,L^FS",
+        f"^FO{right},{cy}^GD{chev},{chev},3,B,R^FS",
+    ]
+    return "".join(parts)
 
 
 def _build_birthday_zpl(
@@ -1589,17 +1605,16 @@ def _build_birthday_zpl(
     *,
     copies: int,
 ) -> BuildResult:
-    """Gift look: bow, title, and a rounded QR. No border, footer, or caption."""
+    """Gift look: title and a rounded QR with edge marks. No bow, border, footer, or caption."""
     payload = _decode_barcode_input(serial)
     warnings: list[str] = []
     has_title = bool(title.strip())
     title_pref_h, title_pref_w = layout.title_dims
     block_w = _LABEL_WIDTH - 2 * 40
-    bow_top = 16
-    bow_h = 68
-    content_top = bow_top + bow_h
-    content_bottom = _LABEL_HEIGHT - 20
+    content_top = 24
+    content_bottom = _LABEL_HEIGHT - 24
     cx = _LABEL_WIDTH // 2
+    decor_pad = 28
 
     fitted_title = FittedText("", 0, 0, False, False)
     if has_title:
@@ -1621,10 +1636,7 @@ def _build_birthday_zpl(
     code_budget_h = max(40, content_bottom - code_top)
     code_budget_w = max(40, _LABEL_WIDTH - 80)
 
-    parts = [
-        _zpl_header(),
-        _birthday_bow_zpl(cx, bow_top),
-    ]
+    parts = [_zpl_header()]
     y = content_top
     if title_h:
         parts.append(
@@ -1643,16 +1655,17 @@ def _build_birthday_zpl(
     if layout.use_qr:
         try:
             module, modules, qr_side = _fit_pretty_qr_module(
-                payload, min(code_budget_w, code_budget_h)
+                payload, min(code_budget_w, code_budget_h) - 2 * decor_pad
             )
             if module < _QR_MIN_MAG:
                 warnings.append("QR modules are small — may be hard to scan")
             qr_x = cx - qr_side // 2
             qr_y = y + max(0, (code_budget_h - qr_side) // 2)
             parts.append(_pretty_qr_zpl(qr_x, qr_y, payload, module))
+            parts.append(_qr_edge_decor_zpl(qr_x, qr_y, qr_side))
         except ImportError:
             mag, modules, qr_side, fits = _fit_qr_magnification(
-                payload, min(code_budget_w, code_budget_h)
+                payload, min(code_budget_w, code_budget_h) - 2 * decor_pad
             )
             warnings.extend(
                 _qr_warnings(mag, modules, min(code_budget_w, code_budget_h), fits=fits)
@@ -1660,6 +1673,7 @@ def _build_birthday_zpl(
             qr_x = cx - qr_side // 2
             qr_y = y + max(0, (code_budget_h - qr_side) // 2)
             parts.append(_qr_zpl(qr_x, qr_y, payload, magnification=mag))
+            parts.append(_qr_edge_decor_zpl(qr_x, qr_y, qr_side))
     else:
         quiet = 24
         module = _fit_module(payload, 3, code_budget_w - quiet, 0.62)
