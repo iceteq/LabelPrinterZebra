@@ -426,7 +426,7 @@ _LOOKS: dict[str, LookRecipe] = {
     "birthday": LookRecipe(
         look_id="birthday",
         title="Birthday",
-        blurb="Ribbon frame for a gift label",
+        blurb="Bow and a rounded QR for a gift label",
         align="center",
         valign="middle",
         stack="birthday",
@@ -927,6 +927,98 @@ def _qr_zpl(
         f"^FO{x},{y}^BQN,2,{mag}"
         f"^FD{level}A,{_zpl_field(payload)}^FS"
     )
+
+
+def _qr_matrix(payload: str, *, ecc: str = "Q") -> list[list[bool]]:
+    """QR module grid with no quiet zone. True cells are dark."""
+    import qrcode
+
+    levels = {
+        "L": qrcode.constants.ERROR_CORRECT_L,
+        "M": qrcode.constants.ERROR_CORRECT_M,
+        "Q": qrcode.constants.ERROR_CORRECT_Q,
+        "H": qrcode.constants.ERROR_CORRECT_H,
+    }
+    qr = qrcode.QRCode(
+        error_correction=levels.get(ecc, qrcode.constants.ERROR_CORRECT_Q),
+        border=0,
+        box_size=1,
+    )
+    qr.add_data(payload)
+    qr.make(fit=True)
+    return qr.get_matrix()
+
+
+def _is_qr_finder(row: int, col: int, modules: int) -> bool:
+    in_top = row < 7
+    in_left = col < 7
+    in_right = col >= modules - 7
+    in_bottom = row >= modules - 7
+    return (in_top and in_left) or (in_top and in_right) or (in_bottom and in_left)
+
+
+def _pretty_qr_image(payload: str, module: int, *, ecc: str = "Q") -> Image.Image:
+    """Rounded data modules, square finder eyes, 4-module quiet zone."""
+    matrix = _qr_matrix(payload, ecc=ecc)
+    modules = len(matrix)
+    quiet = 4
+    module = max(2, int(module))
+    side = (modules + quiet * 2) * module
+    img = Image.new("L", (side, side), 255)
+    draw = ImageDraw.Draw(img)
+    origin = quiet * module
+    for row, cells in enumerate(matrix):
+        for col, dark in enumerate(cells):
+            if not dark:
+                continue
+            x0 = origin + col * module
+            y0 = origin + row * module
+            x1 = x0 + module - 1
+            y1 = y0 + module - 1
+            if _is_qr_finder(row, col, modules):
+                draw.rectangle((x0, y0, x1, y1), fill=0)
+            else:
+                # Full-cell dots keep enough ink for thermal printers and phones.
+                draw.ellipse((x0, y0, x1, y1), fill=0)
+    return img
+
+
+def _image_to_gfa(img: Image.Image) -> str:
+    """Pack a 1-bit image as Zebra ^GFA hex data."""
+    bits = img.convert("1")
+    width, height = bits.size
+    row_bytes = (width + 7) // 8
+    pixels = bits.load()
+    packed = bytearray()
+    for y in range(height):
+        for byte_x in range(row_bytes):
+            value = 0
+            for bit in range(8):
+                x = byte_x * 8 + bit
+                if x < width and pixels[x, y] == 0:
+                    value |= 0x80 >> bit
+            packed.append(value)
+    total = len(packed)
+    return f"^GFA,{total},{total},{row_bytes},{packed.hex().upper()}"
+
+
+def _fit_pretty_qr_module(payload: str, max_side: int, *, ecc: str = "Q") -> tuple[int, int, int]:
+    """Return (module_dots, modules_per_side, image_side) that fits max_side."""
+    modules = len(_qr_matrix(payload, ecc=ecc))
+    quiet = 4
+    max_side = max(21, int(max_side))
+    module = 1
+    for candidate in range(12, 0, -1):
+        if (modules + quiet * 2) * candidate <= max_side:
+            module = candidate
+            break
+    side = (modules + quiet * 2) * module
+    return module, modules, side
+
+
+def _pretty_qr_zpl(x: int, y: int, payload: str, module: int, *, ecc: str = "Q") -> str:
+    img = _pretty_qr_image(payload, module, ecc=ecc)
+    return f"^FO{x},{y}{_image_to_gfa(img)}^FS"
 
 
 def _stamp_reserve(*, show_footer: bool = True) -> int:
@@ -1497,18 +1589,16 @@ def _build_birthday_zpl(
     *,
     copies: int,
 ) -> BuildResult:
-    """Gift-ribbon look: frame, bow, title, and code. No footer or caption."""
+    """Gift look: bow, title, and a rounded QR. No border, footer, or caption."""
     payload = _decode_barcode_input(serial)
     warnings: list[str] = []
     has_title = bool(title.strip())
     title_pref_h, title_pref_w = layout.title_dims
-    frame = 12
-    inner = 22
     block_w = _LABEL_WIDTH - 2 * 40
-    bow_top = 28
+    bow_top = 16
     bow_h = 68
     content_top = bow_top + bow_h
-    content_bottom = _LABEL_HEIGHT - 36
+    content_bottom = _LABEL_HEIGHT - 20
     cx = _LABEL_WIDTH // 2
 
     fitted_title = FittedText("", 0, 0, False, False)
@@ -1533,8 +1623,6 @@ def _build_birthday_zpl(
 
     parts = [
         _zpl_header(),
-        f"^FO{frame},{frame}^GB{_LABEL_WIDTH - 2 * frame},{_LABEL_HEIGHT - 2 * frame},3^FS",
-        f"^FO{inner},{inner}^GB{_LABEL_WIDTH - 2 * inner},{_LABEL_HEIGHT - 2 * inner},2^FS",
         _birthday_bow_zpl(cx, bow_top),
     ]
     y = content_top
@@ -1553,17 +1641,25 @@ def _build_birthday_zpl(
         y += title_h + gap_tb
 
     if layout.use_qr:
-        side_budget = max(
-            21, code_budget_h - _QR_FO_TOP_INSET - _QR_BOTTOM_CLEAR
-        )
-        mag, modules, qr_side, fits = _fit_qr_magnification(
-            payload, min(code_budget_w, side_budget)
-        )
-        warnings.extend(_qr_warnings(mag, modules, min(code_budget_w, code_budget_h), fits=fits))
-        qr_x = cx - qr_side // 2
-        # Keep a little air under the title / bow before the matrix.
-        qr_y = y + max(0, (code_budget_h - _qr_field_height(qr_side)) // 2)
-        parts.append(_qr_zpl(qr_x, qr_y, payload, magnification=mag))
+        try:
+            module, modules, qr_side = _fit_pretty_qr_module(
+                payload, min(code_budget_w, code_budget_h)
+            )
+            if module < _QR_MIN_MAG:
+                warnings.append("QR modules are small — may be hard to scan")
+            qr_x = cx - qr_side // 2
+            qr_y = y + max(0, (code_budget_h - qr_side) // 2)
+            parts.append(_pretty_qr_zpl(qr_x, qr_y, payload, module))
+        except ImportError:
+            mag, modules, qr_side, fits = _fit_qr_magnification(
+                payload, min(code_budget_w, code_budget_h)
+            )
+            warnings.extend(
+                _qr_warnings(mag, modules, min(code_budget_w, code_budget_h), fits=fits)
+            )
+            qr_x = cx - qr_side // 2
+            qr_y = y + max(0, (code_budget_h - qr_side) // 2)
+            parts.append(_qr_zpl(qr_x, qr_y, payload, magnification=mag))
     else:
         quiet = 24
         module = _fit_module(payload, 3, code_budget_w - quiet, 0.62)
