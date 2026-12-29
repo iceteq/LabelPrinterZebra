@@ -423,9 +423,25 @@ _LOOKS: dict[str, LookRecipe] = {
         caption_w=28,
         bar_fill=0.55,
     ),
+    "birthday": LookRecipe(
+        look_id="birthday",
+        title="Birthday",
+        blurb="Ribbon frame for a gift label",
+        align="center",
+        valign="middle",
+        stack="birthday",
+        title_h=48,
+        title_w=42,
+        bar_h=120,
+        module_pref=3,
+        caption_h=28,
+        caption_w=22,
+        bar_fill=0.62,
+    ),
 }
 
-_LOOK_ORDER = ("quiet", "read_id", "label", "side")
+_LOOK_ORDER = ("quiet", "read_id", "label", "side", "birthday")
+_BIRTHDAY_LOOK = "birthday"
 _DEFAULT_LOOK = "quiet"
 _NOTE_LOOK = "note"
 _NOTE_LOOK_TITLE = "Note"
@@ -441,6 +457,9 @@ def _normalize_look(value: str) -> str:
         "default": "quiet",
         "scan": "quiet",  # removed look; map old configs/CLI to Quiet
         "note": _NOTE_LOOK,
+        "gift": "birthday",
+        "present": "birthday",
+        "ribbon": "birthday",
     }
     key = aliases.get(key, key)
     if key == _NOTE_LOOK:
@@ -502,6 +521,7 @@ class LabelLayout:
     title_size: str = _DEFAULT_TYPE_SIZE
     caption_size: str = _DEFAULT_TYPE_SIZE
     show_caption: bool = True  # human-readable text under barcode (Side title)
+    show_qr_caption: bool = False  # QR payload under the matrix; off by default
     show_footer: bool = True  # author · date stamp
     code_type: str = _DEFAULT_CODE_TYPE  # barcode | qr
 
@@ -512,6 +532,7 @@ class LabelLayout:
         object.__setattr__(self, "title_size", _normalize_size(self.title_size))
         object.__setattr__(self, "caption_size", _normalize_size(self.caption_size))
         object.__setattr__(self, "show_caption", bool(self.show_caption))
+        object.__setattr__(self, "show_qr_caption", bool(self.show_qr_caption))
         object.__setattr__(self, "show_footer", bool(self.show_footer))
         object.__setattr__(self, "code_type", _normalize_code_type(self.code_type))
 
@@ -557,6 +578,8 @@ def _load_label_settings() -> LabelLayout:
             title_size=data.get("title_size", _DEFAULT_TYPE_SIZE),
             caption_size=data.get("caption_size", _DEFAULT_TYPE_SIZE),
             show_caption=data.get("show_caption", True),
+            # Old settings files have no QR caption flag — keep QR captions off.
+            show_qr_caption=data.get("show_qr_caption", False),
             show_footer=data.get("show_footer", True),
             code_type=data.get("code_type", _DEFAULT_CODE_TYPE),
         )
@@ -573,6 +596,7 @@ def _save_label_settings(layout: LabelLayout) -> None:
         "title_size": layout.title_size,
         "caption_size": layout.caption_size,
         "show_caption": bool(layout.show_caption),
+        "show_qr_caption": bool(layout.show_qr_caption),
         "show_footer": bool(layout.show_footer),
         "code_type": layout.code_type,
     }
@@ -1054,7 +1078,7 @@ def _build_side_qr_zpl(
         caption_pref_h,
         caption_pref_w,
         float(qr_max_w),
-        enabled=layout.show_caption,
+        enabled=layout.show_qr_caption,
     )
     warnings.extend(cap_warn)
 
@@ -1348,7 +1372,7 @@ def _build_stack_qr_zpl(
         caption_pref_h,
         caption_pref_w,
         float(block_w),
-        enabled=layout.show_caption,
+        enabled=layout.show_qr_caption,
     )
     warnings.extend(cap_warn)
 
@@ -1443,6 +1467,113 @@ def _build_stack_qr_zpl(
         )
     if show_footer:
         parts.append(_signature_zpl(margin))
+    parts.append(f"^PQ{copies}")
+    parts.append("^XZ")
+    return BuildResult("".join(parts), tuple(dict.fromkeys(warnings)))
+
+
+def _birthday_bow_zpl(cx: int, top: int) -> str:
+    """Simple ribbon bow: two loops, a knot, and short tails."""
+    loop_w, loop_h, thickness = 78, 48, 5
+    left_x = cx - loop_w - 8
+    right_x = cx + 8
+    knot_d = 28
+    knot_x = cx - knot_d // 2
+    knot_y = top + 10
+    tail_y = top + 36
+    return (
+        f"^FO{left_x},{top}^GE{loop_w},{loop_h},{thickness}^FS"
+        f"^FO{right_x},{top}^GE{loop_w},{loop_h},{thickness}^FS"
+        f"^FO{knot_x},{knot_y}^GC{knot_d},{max(1, knot_d // 2)}^FS"
+        f"^FO{cx - 22},{tail_y}^GD22,26,4,B,L^FS"
+        f"^FO{cx},{tail_y}^GD22,26,4,B,R^FS"
+    )
+
+
+def _build_birthday_zpl(
+    title: str,
+    serial: str,
+    layout: LabelLayout,
+    *,
+    copies: int,
+) -> BuildResult:
+    """Gift-ribbon look: frame, bow, title, and code. No footer or caption."""
+    payload = _decode_barcode_input(serial)
+    warnings: list[str] = []
+    has_title = bool(title.strip())
+    title_pref_h, title_pref_w = layout.title_dims
+    frame = 12
+    inner = 22
+    block_w = _LABEL_WIDTH - 2 * 40
+    bow_top = 28
+    bow_h = 68
+    content_top = bow_top + bow_h
+    content_bottom = _LABEL_HEIGHT - 36
+    cx = _LABEL_WIDTH // 2
+
+    fitted_title = FittedText("", 0, 0, False, False)
+    if has_title:
+        fitted_title = _fit_text_to_width(
+            " ".join(title.split()),
+            title_pref_h,
+            title_pref_w,
+            float(block_w),
+            _MIN_TITLE_H,
+        )
+        if fitted_title.shrunk:
+            warnings.append("Title shrunk to fit")
+        if fitted_title.truncated:
+            warnings.append("Title shortened to fit")
+
+    title_h = fitted_title.font_h if has_title and fitted_title.text else 0
+    gap_tb = max(8, int(title_h * 0.18)) if title_h else 0
+    code_top = content_top + title_h + gap_tb
+    code_budget_h = max(40, content_bottom - code_top)
+    code_budget_w = max(40, _LABEL_WIDTH - 80)
+
+    parts = [
+        _zpl_header(),
+        f"^FO{frame},{frame}^GB{_LABEL_WIDTH - 2 * frame},{_LABEL_HEIGHT - 2 * frame},3^FS",
+        f"^FO{inner},{inner}^GB{_LABEL_WIDTH - 2 * inner},{_LABEL_HEIGHT - 2 * inner},2^FS",
+        _birthday_bow_zpl(cx, bow_top),
+    ]
+    y = content_top
+    if title_h:
+        parts.append(
+            _text_zpl(
+                40,
+                y,
+                fitted_title.text,
+                fitted_title.font_h,
+                fitted_title.font_w,
+                "center",
+                block_w,
+            )
+        )
+        y += title_h + gap_tb
+
+    if layout.use_qr:
+        side_budget = max(
+            21, code_budget_h - _QR_FO_TOP_INSET - _QR_BOTTOM_CLEAR
+        )
+        mag, modules, qr_side, fits = _fit_qr_magnification(
+            payload, min(code_budget_w, side_budget)
+        )
+        warnings.extend(_qr_warnings(mag, modules, min(code_budget_w, code_budget_h), fits=fits))
+        qr_x = cx - qr_side // 2
+        # Keep a little air under the title / bow before the matrix.
+        qr_y = y + max(0, (code_budget_h - _qr_field_height(qr_side)) // 2)
+        parts.append(_qr_zpl(qr_x, qr_y, payload, magnification=mag))
+    else:
+        quiet = 24
+        module = _fit_module(payload, 3, code_budget_w - quiet, 0.62)
+        warnings.extend(_barcode_warnings(module, 3))
+        bar_h = min(120, max(_MIN_BAR_H, code_budget_h - 8))
+        bar_w = _estimate_barcode_width(payload, module)
+        bar_x = max(40, cx - bar_w // 2)
+        bar_y = y + max(0, (code_budget_h - bar_h) // 2)
+        parts.append(_barcode_zpl(bar_x, bar_y, payload, bar_h, module))
+
     parts.append(f"^PQ{copies}")
     parts.append("^XZ")
     return BuildResult("".join(parts), tuple(dict.fromkeys(warnings)))
@@ -1574,6 +1705,13 @@ def _compose_label(
     # Note look with a barcode value → print as Quiet (UI normally auto-switches).
     look = _DEFAULT_LOOK if layout.look == _NOTE_LOOK else layout.look
     recipe = _LOOKS[look]
+    if look == _BIRTHDAY_LOOK:
+        return _build_birthday_zpl(
+            title,
+            serial.strip(),
+            layout,
+            copies=quantity,
+        )
     if recipe.stack == "side":
         return _build_side_zpl(
             title,
@@ -1876,12 +2014,12 @@ def _parse_args():
     parser.add_argument(
         "--no-caption",
         action="store_true",
-        help="Hide barcode caption text (Side title look)",
+        help="Hide caption text under the code",
     )
     parser.add_argument(
         "--caption",
         action="store_true",
-        help="Show barcode caption text",
+        help="Show caption text under the code",
     )
     parser.add_argument(
         "--no-footer",
@@ -2298,7 +2436,14 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
     note_align_var = tk.StringVar(value=layout.note_align)
     title_size_var = tk.StringVar(value=layout.title_size)
     caption_size_var = tk.StringVar(value=layout.caption_size)
-    show_caption_var = tk.BooleanVar(value=layout.show_caption)
+    caption_prefs = {
+        "barcode": bool(layout.show_caption),
+        "qr": bool(layout.show_qr_caption),
+    }
+    initial_caption = (
+        caption_prefs["qr"] if layout.use_qr else caption_prefs["barcode"]
+    )
+    show_caption_var = tk.BooleanVar(value=initial_caption)
     show_footer_var = tk.BooleanVar(value=layout.show_footer)
     code_type_var = tk.StringVar(value=layout.code_type)
     # Copies are never persisted — always start at 1.
@@ -2483,8 +2628,15 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
         for key, btn in code_btns.items():
             btn.configure(style="AlignOn.TButton" if key == current else "Align.TButton")
 
+    def _remember_caption_pref() -> None:
+        key = "qr" if _normalize_code_type(code_type_var.get()) == "qr" else "barcode"
+        caption_prefs[key] = bool(show_caption_var.get())
+
     def _set_code_type(value: str) -> None:
+        _remember_caption_pref()
         code_type_var.set(_normalize_code_type(value))
+        next_key = "qr" if code_type_var.get() == "qr" else "barcode"
+        show_caption_var.set(bool(caption_prefs[next_key]))
         _paint_code_buttons()
         update_mode_chrome()
         _on_setting_change()
@@ -2506,6 +2658,7 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
     caption_row.grid(row=4, column=0, columnspan=2, sticky="w", pady=4)
 
     def _on_caption_toggle() -> None:
+        _remember_caption_pref()
         update_mode_chrome()
         _on_setting_change()
 
@@ -2576,13 +2729,15 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
         look = _look_id_from_title(look_title_var.get())
         if look == _NOTE_LOOK:
             look = last_barcode_look["id"]
+        _remember_caption_pref()
         return LabelLayout(
             look=look,
             note_size=note_size_var.get(),
             note_align=note_align_var.get(),
             title_size=title_size_var.get(),
             caption_size=caption_size_var.get(),
-            show_caption=bool(show_caption_var.get()),
+            show_caption=bool(caption_prefs["barcode"]),
+            show_qr_caption=bool(caption_prefs["qr"]),
             show_footer=bool(show_footer_var.get()),
             code_type=code_type_var.get(),
         )
@@ -2624,8 +2779,6 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
     def update_mode_chrome(*_args: object) -> None:
         has_barcode = bool(serial_var.get().strip())
         look_id = _look_id_from_title(look_title_var.get())
-        # Align applies to every look (Note and barcode).
-        align_row.grid()
         if has_barcode:
             look_combo.configure(state="readonly")
             if look_id != _NOTE_LOOK:
@@ -2634,19 +2787,32 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
             set_look_title(_NOTE_LOOK_TITLE)
             look_combo.configure(state="disabled")
             look_id = _NOTE_LOOK
-        # Caption toggle: Side title barcodes, or any QR look (stack/side).
+        birthday = has_barcode and look_id == _BIRTHDAY_LOOK
+        # Birthday keeps a fixed centered ribbon layout.
+        if birthday:
+            align_row.grid_remove()
+        else:
+            align_row.grid()
+        # Caption toggle: Side title barcodes, or any QR look except Birthday.
         use_qr = _normalize_code_type(code_type_var.get()) == "qr"
-        show_cap_toggle = has_barcode and (look_id == "side" or use_qr)
+        show_cap_toggle = has_barcode and not birthday and (look_id == "side" or use_qr)
         if show_cap_toggle:
             caption_row.grid()
         else:
             caption_row.grid_remove()
+        if birthday:
+            footer_row.grid_remove()
+        else:
+            footer_row.grid()
         # Caption size −/+ sits beside the barcode field when a caption applies.
-        show_cap_size = has_barcode and (
-            use_qr
-            or look_id != "side"
-            or bool(show_caption_var.get())
-        )
+        if birthday:
+            show_cap_size = False
+        elif use_qr:
+            show_cap_size = has_barcode and bool(show_caption_var.get())
+        else:
+            show_cap_size = has_barcode and (
+                look_id != "side" or bool(show_caption_var.get())
+            )
         if show_cap_size:
             caption_stepper.grid()
         else:
@@ -2912,16 +3078,23 @@ if __name__ == "__main__":
     try:
         args, saved = _parse_args()
         show_caption = saved.show_caption
+        show_qr_caption = saved.show_qr_caption
+        code_type = "qr" if args.qr else args.code_type
         if args.caption:
-            show_caption = True
+            if code_type == "qr":
+                show_qr_caption = True
+            else:
+                show_caption = True
         elif args.no_caption:
-            show_caption = False
+            if code_type == "qr":
+                show_qr_caption = False
+            else:
+                show_caption = False
         show_footer = saved.show_footer
         if args.footer:
             show_footer = True
         elif args.no_footer:
             show_footer = False
-        code_type = "qr" if args.qr else args.code_type
         print_label(
             args.title,
             LabelLayout(
@@ -2931,6 +3104,7 @@ if __name__ == "__main__":
                 title_size=args.title_size,
                 caption_size=args.caption_size,
                 show_caption=show_caption,
+                show_qr_caption=show_qr_caption,
                 show_footer=show_footer,
                 code_type=code_type,
             ),
