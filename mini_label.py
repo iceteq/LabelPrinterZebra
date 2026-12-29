@@ -1,7 +1,6 @@
 import argparse
 import io
 import json
-import math
 import queue
 import re
 import socket
@@ -424,25 +423,9 @@ _LOOKS: dict[str, LookRecipe] = {
         caption_w=28,
         bar_fill=0.55,
     ),
-    "birthday": LookRecipe(
-        look_id="birthday",
-        title="Birthday",
-        blurb="Rounded QR framed with a leaf wreath",
-        align="center",
-        valign="middle",
-        stack="birthday",
-        title_h=48,
-        title_w=42,
-        bar_h=120,
-        module_pref=3,
-        caption_h=28,
-        caption_w=22,
-        bar_fill=0.62,
-    ),
 }
 
-_LOOK_ORDER = ("quiet", "read_id", "label", "side", "birthday")
-_BIRTHDAY_LOOK = "birthday"
+_LOOK_ORDER = ("quiet", "read_id", "label", "side")
 _DEFAULT_LOOK = "quiet"
 _NOTE_LOOK = "note"
 _NOTE_LOOK_TITLE = "Note"
@@ -458,9 +441,11 @@ def _normalize_look(value: str) -> str:
         "default": "quiet",
         "scan": "quiet",  # removed look; map old configs/CLI to Quiet
         "note": _NOTE_LOOK,
-        "gift": "birthday",
-        "present": "birthday",
-        "ribbon": "birthday",
+        # Earlier builds saved a Birthday look. It is gone; fall back to Quiet.
+        "birthday": "quiet",
+        "gift": "quiet",
+        "present": "quiet",
+        "ribbon": "quiet",
     }
     key = aliases.get(key, key)
     if key == _NOTE_LOOK:
@@ -928,98 +913,6 @@ def _qr_zpl(
         f"^FO{x},{y}^BQN,2,{mag}"
         f"^FD{level}A,{_zpl_field(payload)}^FS"
     )
-
-
-def _qr_matrix(payload: str, *, ecc: str = "Q") -> list[list[bool]]:
-    """QR module grid with no quiet zone. True cells are dark."""
-    import qrcode
-
-    levels = {
-        "L": qrcode.constants.ERROR_CORRECT_L,
-        "M": qrcode.constants.ERROR_CORRECT_M,
-        "Q": qrcode.constants.ERROR_CORRECT_Q,
-        "H": qrcode.constants.ERROR_CORRECT_H,
-    }
-    qr = qrcode.QRCode(
-        error_correction=levels.get(ecc, qrcode.constants.ERROR_CORRECT_Q),
-        border=0,
-        box_size=1,
-    )
-    qr.add_data(payload)
-    qr.make(fit=True)
-    return qr.get_matrix()
-
-
-def _is_qr_finder(row: int, col: int, modules: int) -> bool:
-    in_top = row < 7
-    in_left = col < 7
-    in_right = col >= modules - 7
-    in_bottom = row >= modules - 7
-    return (in_top and in_left) or (in_top and in_right) or (in_bottom and in_left)
-
-
-def _pretty_qr_image(payload: str, module: int, *, ecc: str = "Q") -> Image.Image:
-    """Rounded data modules, square finder eyes, 4-module quiet zone."""
-    matrix = _qr_matrix(payload, ecc=ecc)
-    modules = len(matrix)
-    quiet = 4
-    module = max(2, int(module))
-    side = (modules + quiet * 2) * module
-    img = Image.new("L", (side, side), 255)
-    draw = ImageDraw.Draw(img)
-    origin = quiet * module
-    for row, cells in enumerate(matrix):
-        for col, dark in enumerate(cells):
-            if not dark:
-                continue
-            x0 = origin + col * module
-            y0 = origin + row * module
-            x1 = x0 + module - 1
-            y1 = y0 + module - 1
-            if _is_qr_finder(row, col, modules):
-                draw.rectangle((x0, y0, x1, y1), fill=0)
-            else:
-                # Full-cell dots keep enough ink for thermal printers and phones.
-                draw.ellipse((x0, y0, x1, y1), fill=0)
-    return img
-
-
-def _image_to_gfa(img: Image.Image) -> str:
-    """Pack a 1-bit image as Zebra ^GFA hex data."""
-    bits = img.convert("1")
-    width, height = bits.size
-    row_bytes = (width + 7) // 8
-    pixels = bits.load()
-    packed = bytearray()
-    for y in range(height):
-        for byte_x in range(row_bytes):
-            value = 0
-            for bit in range(8):
-                x = byte_x * 8 + bit
-                if x < width and pixels[x, y] == 0:
-                    value |= 0x80 >> bit
-            packed.append(value)
-    total = len(packed)
-    return f"^GFA,{total},{total},{row_bytes},{packed.hex().upper()}"
-
-
-def _fit_pretty_qr_module(payload: str, max_side: int, *, ecc: str = "Q") -> tuple[int, int, int]:
-    """Return (module_dots, modules_per_side, image_side) that fits max_side."""
-    modules = len(_qr_matrix(payload, ecc=ecc))
-    quiet = 4
-    max_side = max(21, int(max_side))
-    module = 1
-    for candidate in range(12, 0, -1):
-        if (modules + quiet * 2) * candidate <= max_side:
-            module = candidate
-            break
-    side = (modules + quiet * 2) * module
-    return module, modules, side
-
-
-def _pretty_qr_zpl(x: int, y: int, payload: str, module: int, *, ecc: str = "Q") -> str:
-    img = _pretty_qr_image(payload, module, ecc=ecc)
-    return f"^FO{x},{y}{_image_to_gfa(img)}^FS"
 
 
 def _stamp_reserve(*, show_footer: bool = True) -> int:
@@ -1565,203 +1458,6 @@ def _build_stack_qr_zpl(
     return BuildResult("".join(parts), tuple(dict.fromkeys(warnings)))
 
 
-def _rotate_point(
-    x: float, y: float, cx: float, cy: float, angle: float
-) -> tuple[float, float]:
-    rad = math.radians(angle)
-    dx, dy = x - cx, y - cy
-    return (
-        cx + dx * math.cos(rad) - dy * math.sin(rad),
-        cy + dx * math.sin(rad) + dy * math.cos(rad),
-    )
-
-
-def _draw_leaf(
-    draw: ImageDraw.ImageDraw,
-    x: float,
-    y: float,
-    length: float,
-    width: float,
-    angle: float,
-) -> None:
-    """Pointed leaf with a pale midrib and side veins, base at (x, y)."""
-    top: list[tuple[float, float]] = []
-    bot: list[tuple[float, float]] = []
-    steps = 36
-    for i in range(steps + 1):
-        t = i / steps
-        envelope = max(0.0, math.sin(t * math.pi)) ** 0.70
-        if t < 0.40:
-            belly = 0.52 + 0.48 * math.sin(min(1.0, t / 0.40) * math.pi / 2.0)
-        else:
-            belly = 1.0 - 0.18 * ((t - 0.40) / 0.60)
-        half = width * envelope * belly
-        bend = math.sin(t * math.pi) * width * 0.16
-        top.append((t * length, -half * 0.88 + bend))
-        bot.append((t * length, half + bend))
-    local = top + list(reversed(bot))
-    world = [_rotate_point(x + px, y + py, x, y, angle) for px, py in local]
-    draw.polygon(world, fill=0)
-    if length < 16:
-        return
-    rib_a = _rotate_point(x + length * 0.11, y, x, y, angle)
-    rib_b = _rotate_point(x + length * 0.76, y + width * 0.04, x, y, angle)
-    draw.line(
-        (rib_a[0], rib_a[1], rib_b[0], rib_b[1]),
-        fill=255,
-        width=max(1, int(round(width * 0.11))),
-    )
-    if length < 24:
-        return
-    for t, reach in ((0.36, 0.40), (0.52, 0.34), (0.66, 0.24)):
-        origin = _rotate_point(x + length * t, y + width * 0.02, x, y, angle)
-        for side in (-1.0, 1.0):
-            tip = _rotate_point(
-                x + length * (t + 0.08), y + side * width * reach, x, y, angle
-            )
-            draw.line((origin[0], origin[1], tip[0], tip[1]), fill=255, width=1)
-
-
-def _ring_point(
-    cx: float, cy: float, rx: float, ry: float, deg: float
-) -> tuple[float, float]:
-    rad = math.radians(deg)
-    wobble = 1.0 + 0.014 * math.sin(math.radians(deg * 2.0 + 16.0))
-    return cx + rx * wobble * math.cos(rad), cy + ry * wobble * math.sin(rad)
-
-
-def _leaf_wreath_image(qr: Image.Image) -> Image.Image:
-    """Frame the QR with a leaf wreath, outside its quiet zone."""
-    pad = max(70, int(qr.size[0] * 0.52))
-    canvas = Image.new("L", (qr.size[0] + pad * 2, qr.size[1] + pad * 2), 255)
-    draw = ImageDraw.Draw(canvas)
-    side = float(qr.size[0])
-    left = float(pad)
-    top = float(pad)
-    cx = pad + side / 2.0
-    cy = pad + side / 2.0
-    radius = side / 2.0 + pad * 0.48
-    leaf = max(28.0, pad * 0.51)
-    width = leaf * 0.35
-
-    stem = [_ring_point(cx, cy, radius, radius, float(deg)) for deg in range(0, 361, 2)]
-    draw.line(stem, fill=0, width=2)
-
-    stations = 17
-    for i in range(stations):
-        deg = -90.0 + (i + 0.35) * (360.0 / stations)
-        x, y = _ring_point(cx, cy, radius, radius, deg)
-        scale = 0.90 + 0.12 * math.sin((i + 1) * 1.25)
-        lean = 7.0 if i % 2 == 0 else -5.0
-        _draw_leaf(draw, x, y, leaf * scale, width * scale, deg - 28.0 + lean)
-        _draw_leaf(
-            draw,
-            x,
-            y,
-            leaf * scale * 0.64,
-            width * scale * 0.82,
-            deg + 42.0 - lean,
-        )
-
-    # Keep the quiet zone clear if a leaf tip drifts inward.
-    draw.rectangle((left - 3, top - 3, left + side + 3, top + side + 3), fill=255)
-    canvas.paste(qr, (int(left), int(top)))
-    return canvas
-
-
-def _build_birthday_zpl(
-    title: str,
-    serial: str,
-    layout: LabelLayout,
-    *,
-    copies: int,
-) -> BuildResult:
-    """Gift look: title and a rounded QR in a leaf wreath. No bow, border, footer, or caption."""
-    payload = _decode_barcode_input(serial)
-    warnings: list[str] = []
-    has_title = bool(title.strip())
-    title_pref_h, title_pref_w = layout.title_dims
-    block_w = _LABEL_WIDTH - 2 * 40
-    content_top = 24
-    content_bottom = _LABEL_HEIGHT - 24
-    cx = _LABEL_WIDTH // 2
-
-    fitted_title = FittedText("", 0, 0, False, False)
-    if has_title:
-        fitted_title = _fit_text_to_width(
-            " ".join(title.split()),
-            title_pref_h,
-            title_pref_w,
-            float(block_w),
-            _MIN_TITLE_H,
-        )
-        if fitted_title.shrunk:
-            warnings.append("Title shrunk to fit")
-        if fitted_title.truncated:
-            warnings.append("Title shortened to fit")
-
-    title_h = fitted_title.font_h if has_title and fitted_title.text else 0
-    gap_tb = max(8, int(title_h * 0.18)) if title_h else 0
-    code_top = content_top + title_h + gap_tb
-    code_budget_h = max(40, content_bottom - code_top)
-    code_budget_w = max(40, _LABEL_WIDTH - 80)
-
-    parts = [_zpl_header()]
-    y = content_top
-    if title_h:
-        parts.append(
-            _text_zpl(
-                40,
-                y,
-                fitted_title.text,
-                fitted_title.font_h,
-                fitted_title.font_w,
-                "center",
-                block_w,
-            )
-        )
-        y += title_h + gap_tb
-
-    if layout.use_qr:
-        try:
-            # Start from the largest QR, then shrink until the wreath fits.
-            max_art = min(code_budget_w, code_budget_h)
-            module, modules, qr_side = _fit_pretty_qr_module(payload, max_art)
-            if module < _QR_MIN_MAG:
-                warnings.append("QR modules are small — may be hard to scan")
-            art = _leaf_wreath_image(_pretty_qr_image(payload, module))
-            while art.size[0] > max_art and module > 2:
-                module -= 1
-                art = _leaf_wreath_image(_pretty_qr_image(payload, module))
-            art_x = cx - art.size[0] // 2
-            spare = max(0, code_budget_h - art.size[1])
-            art_y = y + (min(8, spare) if title_h else spare // 2)
-            parts.append(f"^FO{art_x},{art_y}{_image_to_gfa(art)}^FS")
-        except ImportError:
-            mag, modules, qr_side, fits = _fit_qr_magnification(
-                payload, min(code_budget_w, code_budget_h)
-            )
-            warnings.extend(
-                _qr_warnings(mag, modules, min(code_budget_w, code_budget_h), fits=fits)
-            )
-            qr_x = cx - qr_side // 2
-            qr_y = y + max(0, (code_budget_h - qr_side) // 2)
-            parts.append(_qr_zpl(qr_x, qr_y, payload, magnification=mag))
-    else:
-        quiet = 24
-        module = _fit_module(payload, 3, code_budget_w - quiet, 0.62)
-        warnings.extend(_barcode_warnings(module, 3))
-        bar_h = min(120, max(_MIN_BAR_H, code_budget_h - 8))
-        bar_w = _estimate_barcode_width(payload, module)
-        bar_x = max(40, cx - bar_w // 2)
-        bar_y = y + max(0, (code_budget_h - bar_h) // 2)
-        parts.append(_barcode_zpl(bar_x, bar_y, payload, bar_h, module))
-
-    parts.append(f"^PQ{copies}")
-    parts.append("^XZ")
-    return BuildResult("".join(parts), tuple(dict.fromkeys(warnings)))
-
-
 def _build_stack_zpl(
     title: str,
     serial: str,
@@ -1888,13 +1584,6 @@ def _compose_label(
     # Note look with a barcode value → print as Quiet (UI normally auto-switches).
     look = _DEFAULT_LOOK if layout.look == _NOTE_LOOK else layout.look
     recipe = _LOOKS[look]
-    if look == _BIRTHDAY_LOOK:
-        return _build_birthday_zpl(
-            title,
-            serial.strip(),
-            layout,
-            copies=quantity,
-        )
     if recipe.stack == "side":
         return _build_side_zpl(
             title,
@@ -2970,27 +2659,17 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
             set_look_title(_NOTE_LOOK_TITLE)
             look_combo.configure(state="disabled")
             look_id = _NOTE_LOOK
-        birthday = has_barcode and look_id == _BIRTHDAY_LOOK
-        # Birthday keeps a fixed centered wreath layout.
-        if birthday:
-            align_row.grid_remove()
-        else:
-            align_row.grid()
-        # Caption toggle: Side title barcodes, or any QR look except Birthday.
+        align_row.grid()
+        # Caption toggle: Side title barcodes, or any QR look.
         use_qr = _normalize_code_type(code_type_var.get()) == "qr"
-        show_cap_toggle = has_barcode and not birthday and (look_id == "side" or use_qr)
+        show_cap_toggle = has_barcode and (look_id == "side" or use_qr)
         if show_cap_toggle:
             caption_row.grid()
         else:
             caption_row.grid_remove()
-        if birthday:
-            footer_row.grid_remove()
-        else:
-            footer_row.grid()
+        footer_row.grid()
         # Caption size −/+ sits beside the barcode field when a caption applies.
-        if birthday:
-            show_cap_size = False
-        elif use_qr:
+        if use_qr:
             show_cap_size = has_barcode and bool(show_caption_var.get())
         else:
             show_cap_size = has_barcode and (
