@@ -441,6 +441,11 @@ def _normalize_look(value: str) -> str:
         "default": "quiet",
         "scan": "quiet",  # removed look; map old configs/CLI to Quiet
         "note": _NOTE_LOOK,
+        # Earlier builds saved a Birthday look. It is gone; fall back to Quiet.
+        "birthday": "quiet",
+        "gift": "quiet",
+        "present": "quiet",
+        "ribbon": "quiet",
     }
     key = aliases.get(key, key)
     if key == _NOTE_LOOK:
@@ -502,6 +507,7 @@ class LabelLayout:
     title_size: str = _DEFAULT_TYPE_SIZE
     caption_size: str = _DEFAULT_TYPE_SIZE
     show_caption: bool = True  # human-readable text under barcode (Side title)
+    show_qr_caption: bool = False  # QR payload under the matrix; off by default
     show_footer: bool = True  # author · date stamp
     code_type: str = _DEFAULT_CODE_TYPE  # barcode | qr
 
@@ -512,6 +518,7 @@ class LabelLayout:
         object.__setattr__(self, "title_size", _normalize_size(self.title_size))
         object.__setattr__(self, "caption_size", _normalize_size(self.caption_size))
         object.__setattr__(self, "show_caption", bool(self.show_caption))
+        object.__setattr__(self, "show_qr_caption", bool(self.show_qr_caption))
         object.__setattr__(self, "show_footer", bool(self.show_footer))
         object.__setattr__(self, "code_type", _normalize_code_type(self.code_type))
 
@@ -557,6 +564,8 @@ def _load_label_settings() -> LabelLayout:
             title_size=data.get("title_size", _DEFAULT_TYPE_SIZE),
             caption_size=data.get("caption_size", _DEFAULT_TYPE_SIZE),
             show_caption=data.get("show_caption", True),
+            # Old settings files have no QR caption flag — keep QR captions off.
+            show_qr_caption=data.get("show_qr_caption", False),
             show_footer=data.get("show_footer", True),
             code_type=data.get("code_type", _DEFAULT_CODE_TYPE),
         )
@@ -573,6 +582,7 @@ def _save_label_settings(layout: LabelLayout) -> None:
         "title_size": layout.title_size,
         "caption_size": layout.caption_size,
         "show_caption": bool(layout.show_caption),
+        "show_qr_caption": bool(layout.show_qr_caption),
         "show_footer": bool(layout.show_footer),
         "code_type": layout.code_type,
     }
@@ -1054,7 +1064,7 @@ def _build_side_qr_zpl(
         caption_pref_h,
         caption_pref_w,
         float(qr_max_w),
-        enabled=layout.show_caption,
+        enabled=layout.show_qr_caption,
     )
     warnings.extend(cap_warn)
 
@@ -1348,7 +1358,7 @@ def _build_stack_qr_zpl(
         caption_pref_h,
         caption_pref_w,
         float(block_w),
-        enabled=layout.show_caption,
+        enabled=layout.show_qr_caption,
     )
     warnings.extend(cap_warn)
 
@@ -1876,12 +1886,12 @@ def _parse_args():
     parser.add_argument(
         "--no-caption",
         action="store_true",
-        help="Hide barcode caption text (Side title look)",
+        help="Hide caption text under the code",
     )
     parser.add_argument(
         "--caption",
         action="store_true",
-        help="Show barcode caption text",
+        help="Show caption text under the code",
     )
     parser.add_argument(
         "--no-footer",
@@ -2298,7 +2308,14 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
     note_align_var = tk.StringVar(value=layout.note_align)
     title_size_var = tk.StringVar(value=layout.title_size)
     caption_size_var = tk.StringVar(value=layout.caption_size)
-    show_caption_var = tk.BooleanVar(value=layout.show_caption)
+    caption_prefs = {
+        "barcode": bool(layout.show_caption),
+        "qr": bool(layout.show_qr_caption),
+    }
+    initial_caption = (
+        caption_prefs["qr"] if layout.use_qr else caption_prefs["barcode"]
+    )
+    show_caption_var = tk.BooleanVar(value=initial_caption)
     show_footer_var = tk.BooleanVar(value=layout.show_footer)
     code_type_var = tk.StringVar(value=layout.code_type)
     # Copies are never persisted — always start at 1.
@@ -2483,8 +2500,15 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
         for key, btn in code_btns.items():
             btn.configure(style="AlignOn.TButton" if key == current else "Align.TButton")
 
+    def _remember_caption_pref() -> None:
+        key = "qr" if _normalize_code_type(code_type_var.get()) == "qr" else "barcode"
+        caption_prefs[key] = bool(show_caption_var.get())
+
     def _set_code_type(value: str) -> None:
+        _remember_caption_pref()
         code_type_var.set(_normalize_code_type(value))
+        next_key = "qr" if code_type_var.get() == "qr" else "barcode"
+        show_caption_var.set(bool(caption_prefs[next_key]))
         _paint_code_buttons()
         update_mode_chrome()
         _on_setting_change()
@@ -2506,6 +2530,7 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
     caption_row.grid(row=4, column=0, columnspan=2, sticky="w", pady=4)
 
     def _on_caption_toggle() -> None:
+        _remember_caption_pref()
         update_mode_chrome()
         _on_setting_change()
 
@@ -2576,13 +2601,15 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
         look = _look_id_from_title(look_title_var.get())
         if look == _NOTE_LOOK:
             look = last_barcode_look["id"]
+        _remember_caption_pref()
         return LabelLayout(
             look=look,
             note_size=note_size_var.get(),
             note_align=note_align_var.get(),
             title_size=title_size_var.get(),
             caption_size=caption_size_var.get(),
-            show_caption=bool(show_caption_var.get()),
+            show_caption=bool(caption_prefs["barcode"]),
+            show_qr_caption=bool(caption_prefs["qr"]),
             show_footer=bool(show_footer_var.get()),
             code_type=code_type_var.get(),
         )
@@ -2624,8 +2651,6 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
     def update_mode_chrome(*_args: object) -> None:
         has_barcode = bool(serial_var.get().strip())
         look_id = _look_id_from_title(look_title_var.get())
-        # Align applies to every look (Note and barcode).
-        align_row.grid()
         if has_barcode:
             look_combo.configure(state="readonly")
             if look_id != _NOTE_LOOK:
@@ -2634,19 +2659,22 @@ def _ask_label_fields(default_title: str = "", layout: LabelLayout | None = None
             set_look_title(_NOTE_LOOK_TITLE)
             look_combo.configure(state="disabled")
             look_id = _NOTE_LOOK
-        # Caption toggle: Side title barcodes, or any QR look (stack/side).
+        align_row.grid()
+        # Caption toggle: Side title barcodes, or any QR look.
         use_qr = _normalize_code_type(code_type_var.get()) == "qr"
         show_cap_toggle = has_barcode and (look_id == "side" or use_qr)
         if show_cap_toggle:
             caption_row.grid()
         else:
             caption_row.grid_remove()
+        footer_row.grid()
         # Caption size −/+ sits beside the barcode field when a caption applies.
-        show_cap_size = has_barcode and (
-            use_qr
-            or look_id != "side"
-            or bool(show_caption_var.get())
-        )
+        if use_qr:
+            show_cap_size = has_barcode and bool(show_caption_var.get())
+        else:
+            show_cap_size = has_barcode and (
+                look_id != "side" or bool(show_caption_var.get())
+            )
         if show_cap_size:
             caption_stepper.grid()
         else:
@@ -2912,16 +2940,23 @@ if __name__ == "__main__":
     try:
         args, saved = _parse_args()
         show_caption = saved.show_caption
+        show_qr_caption = saved.show_qr_caption
+        code_type = "qr" if args.qr else args.code_type
         if args.caption:
-            show_caption = True
+            if code_type == "qr":
+                show_qr_caption = True
+            else:
+                show_caption = True
         elif args.no_caption:
-            show_caption = False
+            if code_type == "qr":
+                show_qr_caption = False
+            else:
+                show_caption = False
         show_footer = saved.show_footer
         if args.footer:
             show_footer = True
         elif args.no_footer:
             show_footer = False
-        code_type = "qr" if args.qr else args.code_type
         print_label(
             args.title,
             LabelLayout(
@@ -2931,6 +2966,7 @@ if __name__ == "__main__":
                 title_size=args.title_size,
                 caption_size=args.caption_size,
                 show_caption=show_caption,
+                show_qr_caption=show_qr_caption,
                 show_footer=show_footer,
                 code_type=code_type,
             ),
